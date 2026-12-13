@@ -1,0 +1,45 @@
+<view class="page">
+  <view class="hero"><view class="eyebrow">HOUSING FUND PLANNER</view><view class="title">公积金贷款计算器</view><view class="sub">算清月供，也算清提前还款能省多少。</view></view>
+  <view class="card">
+    <view class="section-title">贷款参数</view>
+    <view class="field"><text>当前剩余本金（元）</text><input type="digit" value="{{principal}}" data-key="principal" bindinput="onInput" placeholder="例如 800000"/></view>
+    <view class="field"><text>当前年利率（%）</text><input type="digit" value="{{rate}}" data-key="rate" bindinput="onInput" placeholder="例如 2.6"/></view>
+    <view class="field"><text>剩余期限（月）</text><input type="number" value="{{months}}" data-key="months" bindinput="onInput" placeholder="例如 240"/></view>
+    <view class="field"><text>当前每月还款额（元）</text><input type="digit" value="{{payment}}" data-key="payment" bindinput="onInput" placeholder="自由还款可填写系统最低还款额"/></view>
+    <view class="hint">如果不填写月供，将按等额本息估算。自由还款请以公积金系统显示的最低还款额为准。</view>
+  </view>
+  <view class="card">
+    <view class="section-title">提前还款试算</view>
+    <view class="field"><text>本次提前还款（元）</text><input type="digit" value="{{extra}}" data-key="extra" bindinput="onInput" placeholder="0"/></view>
+    <button class="primary" bindtap="calculate">开始计算</button>
+  </view>
+  <view wx:if="{{result}}" class="card result-card">
+    <view class="section-title">测算结果</view>
+    <view class="big-label">提前还款后预计剩余利息</view><view class="big-number">¥{{result.afterInterest}}</view>
+    <view class="stats">
+      <view><text>不提前还款利息</text><b>¥{{result.beforeInterest}}</b></view>
+      <view><text>预计节省利息</text><b class="green">¥{{result.saved}}</b></view>
+      <view><text>预计结清时间</text><b>{{result.afterMonths}} 个月</b></view>
+      <view><text>提前还款后本金</text><b>¥{{result.afterPrincipal}}</b></view>
+    </view>
+    <view class="hint">{{result.note}}</view>
+  </view>
+  <view class="card">
+    <view class="section-title">历史还款记录</view>
+    <view class="hint">记录实际发生的还款。数据仅保存在当前微信设备，不上传服务器。</view>
+    <picker mode="date" fields="month" value="{{historyMonth}}" bindchange="onHistoryMonth"><view class="picker">还款月份：{{historyMonth || '请选择月份'}}</view></picker>
+    <view class="field"><text>实际总还款（元）</text><input type="digit" value="{{hTotal}}" data-key="hTotal" bindinput="onInput" placeholder="0"/></view>
+    <view class="field"><text>其中本金（元）</text><input type="digit" value="{{hPrincipal}}" data-key="hPrincipal" bindinput="onInput" placeholder="0"/></view>
+    <view class="field"><text>其中利息（元）</text><input type="digit" value="{{hInterest}}" data-key="hInterest" bindinput="onInput" placeholder="0"/></view>
+    <view class="field"><text>当月正常还款额（元）</text><input type="digit" value="{{hNormal}}" data-key="hNormal" bindinput="onInput" placeholder="0"/></view>
+    <button class="secondary" bindtap="addHistory">保存这笔记录</button>
+    <view class="history-summary">已记录 {{history.length}} 笔 · 累计还款 ¥{{historyTotal}}</view>
+    <view wx:for="{{history}}" wx:key="id" class="history-item">
+      <view><b>{{item.month}}</b><text>总还款 ¥{{item.total}}</text></view>
+      <view class="history-detail">本金 ¥{{item.principal}}　利息 ¥{{item.interest}}</view>
+      <text class="delete" data-id="{{item.id}}" bindtap="deleteHistory">删除</text>
+    </view>
+    <view wx:if="{{!history.length}}" class="empty">还没有记录。每次还款后可以在这里补录。</view>
+  </view>
+  <view class="disclaimer">本工具用于个人测算与教育，不构成贷款审批、利率承诺或金融建议。实际还款规则、余额、利率及提前还款结果，以贷款银行及住房公积金管理中心系统为准。不同城市、贷款类型和还款方式可能存在差异。</view>
+</view>
