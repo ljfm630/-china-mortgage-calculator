@@ -1,0 +1,11 @@
+{
+  "pages": ["pages/index/index"],
+  "window": {
+    "navigationBarTitleText": "公积金贷款计算器",
+    "navigationBarBackgroundColor": "#f4f7f4",
+    "navigationBarTextStyle": "black",
+    "backgroundColor": "#f4f7f4"
+  },
+  "style": "v2",
+  "sitemapLocation": "sitemap.json"
+}
