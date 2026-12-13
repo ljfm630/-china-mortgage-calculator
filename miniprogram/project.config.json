@@ -1,0 +1,10 @@
+{
+  "description": "公积金贷款计算器微信小程序 MVP",
+  "packOptions": { "ignore": [] },
+  "setting": { "urlCheck": true, "es6": true, "enhance": true, "postcss": true, "minified": true },
+  "compileType": "miniprogram",
+  "libVersion": "3.6.5",
+  "appid": "touristappid",
+  "projectname": "公积金贷款计算器",
+  "condition": {}
+}
