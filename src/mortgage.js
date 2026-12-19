@@ -14,7 +14,7 @@ export function fromCents(value) {
  * 以用户从公积金系统抄录的余额和最低还款额为基准，做固定利率逐月规划。
  * 这不是对国管公积金自由还款最低还款额算法的复刻。
  */
-export function projectLoan({ principal, annualRate, monthlyPayment, extraPrincipal = 0, monthlyExtra = 0, startDate }) {
+export function projectLoan({ principal, annualRate, monthlyPayment, extraPrincipal = 0, monthlyExtra = 0, startDate, fixedPrincipal, term }) {
   assertNonNegativeMoney(principal, '当前剩余本金')
   assertNonNegativeMoney(extraPrincipal, '提前还款金额')
   assertNonNegativeMoney(monthlyExtra, '每月额外还款金额')
@@ -32,8 +32,10 @@ export function projectLoan({ principal, annualRate, monthlyPayment, extraPrinci
   const schedule = []
 
   while (balance > 0 && months < MAX_MONTHS) {
-    const interest = Math.round(balance * monthlyRate)
-    const available = payment + extra
+    const interest = Math.round(balance * monthlyRate + 1e-7)
+    // 等额本金固定每期本金。合同最后一期结清取整尾差。
+    const available = term === months + 1 ? balance + interest
+      : fixedPrincipal === undefined ? payment + extra : toCents(fixedPrincipal) + interest
     if (available <= interest) return { payable: false, balance: fromCents(balance), totalInterest: fromCents(totalInterest), months: Infinity, payoffDate: null, schedule }
     const principalPaid = Math.min(balance, available - interest)
     const paid = principalPaid + interest
@@ -60,9 +62,9 @@ export function projectLoan({ principal, annualRate, monthlyPayment, extraPrinci
 
 /**
  * 比较“仅按当前最低还款额”与“现在提前还一笔后仍按该金额还款”两种规划。
- * 当前余额已经包含所有历史还款影响，因此不会再次扣除 2026 年的 10 万元。
+ * 当前余额已经包含历史还款影响，不再次抵扣。
  */
-export function simulatePrepayment({ currentPrincipal, prepaymentAmount, annualRate, currentMinimumPayment, officialRemainingMonths, startDate }) {
+export function simulatePrepayment({ currentPrincipal, prepaymentAmount, annualRate, currentMinimumPayment, officialRemainingMonths, startDate, repaymentMethod, reducePayment = false }) {
   assertPositiveInteger(officialRemainingMonths, '官方剩余期数')
   const common = {
     principal: currentPrincipal,
@@ -70,17 +72,26 @@ export function simulatePrepayment({ currentPrincipal, prepaymentAmount, annualR
     monthlyPayment: currentMinimumPayment,
     startDate,
   }
-  const baseline = projectLoan(common)
-  const afterPrepayment = projectLoan({ ...common, extraPrincipal: prepaymentAmount })
+  const fixed = ['等额本金', '等额本息'].includes(repaymentMethod)
+  const terms = (principal) => {
+    if (!fixed) return {}
+    const principalCents = toCents(principal)
+    const n = Number(officialRemainingMonths)
+    const rate = annualRate / 1200
+    const principalPart = Math.max(1, Math.round(principalCents / n))
+    if (repaymentMethod === '等额本金') return { fixedPrincipal: fromCents(principalPart), term: n }
+    const payment = rate ? Math.round(principalCents * rate / -Math.expm1(-n * Math.log1p(rate))) : principalPart
+    return { monthlyPayment: fromCents(Math.max(1, payment)), term: n }
+  }
+  const baseline = projectLoan({ ...common, ...terms(currentPrincipal) })
+  const remaining = fromCents(Math.max(0, toCents(currentPrincipal) - toCents(prepaymentAmount)))
+  const afterPrepayment = projectLoan({
+    ...common, ...terms(reducePayment ? remaining : currentPrincipal), extraPrincipal: prepaymentAmount,
+  })
+  // 自由还款的最低月供可能不能在官方期数内结清，必须按同一月供口径比较。
   const comparable = baseline.payable && afterPrepayment.payable
-  const plannedRemainingMonths = afterPrepayment.prepayment === 0
-    ? officialRemainingMonths
-    : afterPrepayment.months
-  const estimatedMonthsSaved = afterPrepayment.payable
-    ? Math.max(0, officialRemainingMonths - plannedRemainingMonths)
-    : null
-  const projectionStartDate = parseLocalDate(startDate)
-  const officialPayoffDate = projectionStartDate ? addMonthsClamped(projectionStartDate, officialRemainingMonths) : null
+  const plannedRemainingMonths = afterPrepayment.months
+  const estimatedMonthsSaved = comparable ? Math.max(0, baseline.months - plannedRemainingMonths) : null
 
   return {
     principalBeforePrepayment: afterPrepayment.principalBeforePrepayment,
@@ -90,12 +101,14 @@ export function simulatePrepayment({ currentPrincipal, prepaymentAmount, annualR
     estimatedInterestAfter: afterPrepayment.totalInterest,
     estimatedInterestSaved: comparable ? fromCents(Math.max(0, toCents(baseline.totalInterest) - toCents(afterPrepayment.totalInterest))) : null,
     officialRemainingMonths,
-    estimatedMonthsBefore: officialRemainingMonths,
+    estimatedMonthsBefore: baseline.months,
+    firstPaymentBefore: baseline.schedule[0] || null,
+    firstPaymentAfter: afterPrepayment.schedule[0] || null,
     estimatedMonthsAfter: plannedRemainingMonths,
     estimatedMonthsSaved,
-    estimatedPayoffDateBefore: officialPayoffDate ? formatDate(officialPayoffDate) : null,
+    estimatedPayoffDateBefore: baseline.payoffDate,
     estimatedPayoffDateAfter: afterPrepayment.payoffDate,
-    payable: afterPrepayment.payable,
+    payable: comparable,
   }
 }
 

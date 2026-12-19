@@ -1,0 +1,62 @@
+<svg preserveAspectRatio="xMaxYMax meet" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 288">
+<defs>
+<linearGradient id="hill" x2=".1" y2="1"><stop stop-color="#92dfbf"/><stop offset="1" stop-color="#d0f4df"/></linearGradient>
+<linearGradient id="leaf" x2=".75" y2="1"><stop stop-color="#acdf81"/><stop offset="1" stop-color="#1eab82"/></linearGradient>
+<linearGradient id="tree" x2=".6" y2="1"><stop stop-color="#63d3a4"/><stop offset="1" stop-color="#008979"/></linearGradient>
+<linearGradient id="roof" x2=".7" y2="1"><stop stop-color="#38c49c"/><stop offset=".7" stop-color="#04a483"/><stop offset="1" stop-color="#008873"/></linearGradient>
+<linearGradient id="glass" x2=".4" y2="1"><stop stop-color="#3d8789"/><stop offset="1" stop-color="#9cdad1"/></linearGradient>
+<linearGradient id="light" x2=".4" y2="1"><stop stop-color="#ffcb6c"/><stop offset="1" stop-color="#ffe9ae"/></linearGradient>
+<linearGradient id="wall" x2=".1" y2="1"><stop stop-color="#ffe8bd"/><stop offset=".55" stop-color="#fffef4"/></linearGradient>
+<linearGradient id="fade"><stop stop-color="white" stop-opacity="0"/><stop offset=".33" stop-color="white"/></linearGradient>
+<mask id="m"><rect width="400" height="288" fill="url(#fade)"/></mask>
+<g id="pine">
+<path d="M-6-12Q-24-17-7-72Q0-98 8-72Q26-10 5-11Z" fill="url(#tree)"/>
+<path d="M0 0v-55M0-25l7-9M0-36l-6-9" fill="none" stroke="#228670" stroke-width="2" stroke-linecap="round"/>
+</g>
+<g id="shrub"><path d="M-20 1Q-22-14-9-11C-5-28 14-24 14-12Q25-13 25 1" fill="url(#tree)"/><path d="M-23 2Q-23-9-15-7C-11-19 2-17 2-7Q11-8 10 2" fill="url(#leaf)"/></g>
+<g id="pane"><rect width="26" height="34" fill="url(#glass)" stroke="#fff" stroke-width="3"/><path d="M1 20L16 1h9L1 30" fill="white" opacity=".19"/><path d="M13 1v32M0 12h26" fill="none" stroke="#fffcf1" stroke-width="2"/><path d="M-4 35h34v4H-4" fill="#c3d2c0"/></g>
+</defs>
+<g mask="url(#m)">
+<circle cx="294" cy="81" r="45" fill="#fff9d7" opacity=".5"/><circle cx="294" cy="81" r="35" fill="url(#light)"/>
+<path fill="#fff" opacity=".85" d="M50 89q0-5 14-6c3-14 20-15 26-9c10-24 41-18 43 0q14-2 18 8t15 7zM277 92q2-7 19-7q3-12 19-10c3-20 31-23 38-4q18-1 22 11q14 0 19 10z"/>
+<path d="M186 45q7 0 10 6q1-7 10-10m12 21q4-1 7 3q1-5 6-6M74 116q5 0 8 4q2-5 7-6" stroke="#60bca9" fill="none" stroke-width="2.2" stroke-linecap="round"/>
+<path d="M0 164Q100 124 177 163L400 119V288H0" fill="#c9efe3"/>
+<path d="M0 195Q121 173 194 182T400 134V288H0" fill="#a3e6ce"/>
+<g fill="#b4e6d9"><path d="M88 165v-29h17v41h6v-62h21v49h9v-21h19v38H85M313 150v-43h18v24h10v-9h9v-20h22v40z"/></g>
+<path d="M0 179Q110 145 220 196Q298 190 400 157V288H0" fill="url(#hill)"/>
+<use xlink:href="#pine" transform="translate(360 206) scale(1.35)"/><use xlink:href="#pine" transform="translate(335 199) scale(.82)"/>
+<use xlink:href="#pine" transform="translate(121 219) scale(1.1)"/><use xlink:href="#pine" transform="translate(97 223) scale(.76)"/>
+<path d="M0 255Q174 205 400 197V288H0" fill="#a7e7ba"/>
+<path d="M100 232L235 191L391 222L243 250Z" fill="#51bc95" opacity=".55"/>
+<path d="M265 224Q250 242 205 249T109 290H207Q204 272 246 258T293 226" fill="#fef5d5"/>
+<!-- sunlit gable and side wall -->
+<path d="M146 218V139L197 86L246 144V231Z" fill="url(#wall)"/>
+<path d="M246 231V145L333 138V213Z" fill="#c6e1d5"/>
+<path d="M146 146l51-60l49 59l87-7v15l-87 10l-49-62l-51 55" fill="#857763" opacity=".14"/>
+<path d="M260 221V168L333 159V212" fill="#5c9390"/>
+<path d="M129 143l64-69l100 9l57 60l-106 9l-48-57l-54 55z" fill="#086f63"/>
+<path d="M193 74l101 7l56 60l-107 6z" fill="url(#roof)"/>
+<path d="M203 88l100 6M212 100l102 5M221 113l105 3M232 129l105 1M213 77l52 69M235 78l52 67M258 80l53 63M280 81l54 61" stroke="#077965" opacity=".23" stroke-width="1.6"/>
+<path d="M272 101V62l13-3l11 5v36l-13 4" fill="#ebb477"/><path d="M272 101V62l11 3v39" fill="#fff2c7"/><path d="M269 58l15-3l15 5v6l-15 3l-15-5z" fill="#db9162"/><path d="M269 58l15 5l15-3l-15-5" fill="#ffe2a0"/>
+<path d="M130 145l63-71l52 73" fill="none" stroke="#46cfa7" stroke-width="9" stroke-linejoin="round"/>
+<path d="M131 148l62-69l49 70" fill="none" stroke="#fffef0" stroke-width="5.5" stroke-linejoin="round"/>
+<use xlink:href="#pane" transform="matrix(.94 .06 0 .93 183 123)"/>
+<path d="M146 165l100 7v5l-100-7" fill="#ecd8b2"/>
+<use xlink:href="#pane" transform="matrix(1.3 .12 0 1.1 158 174)"/>
+<path d="M206 225v-45l27 2v47" fill="#975b3c"/><path d="M210 225v-42l22 2v43" fill="#e59c57"/><path d="M213 200v-13l15 1v13" fill="url(#light)"/><circle cx="227" cy="210" r="1.8" fill="#fff"/>
+<path d="M200 178l7-6l33 2l-2 6" fill="#008770"/>
+<path d="M246 228v-47l91-10v41" fill="#e8f2e4"/><path d="M255 221v-33l32-5v33m8-1v-33l32-4v31" fill="url(#glass)"/>
+<path d="M270 186v32m40-38v32m-55-11l72-11" stroke="#eaf3e8" stroke-width="3"/>
+<path d="M233 178l17-22l80-5l19 16v6l-97 12l-19-2" fill="#006f63"/><path d="M233 178l17-22l80-6l19 17l-97 13" fill="url(#roof)"/>
+<path d="M139 221l107 14l95-20v-6l-95 19l-107-13" fill="#a5beb2"/>
+<path d="M194 231l47 6l-6 5l-51-7" fill="#fff5d5"/>
+<path d="M184 235l51 7v4l-51-7" fill="#b3bfaa"/>
+<path d="M201 223l39 5l-7 7l-43-5" fill="#fffae5"/><path d="M190 230l43 5v5l-43-6" fill="#bec4b4"/>
+<use xlink:href="#shrub" transform="translate(155 226) scale(1.4)"/><use xlink:href="#shrub" transform="translate(111 231)"/><use xlink:href="#shrub" transform="translate(340 221) scale(1.3)"/>
+<use xlink:href="#shrub" transform="translate(276 235) scale(1.1)"/>
+<path d="M252 288Q271 253 400 219V288" fill="url(#leaf)"/>
+<g fill="url(#tree)"><ellipse cx="391" cy="201" rx="29" ry="59"/><ellipse cx="380" cy="256" rx="59" ry="34"/><ellipse cx="349" cy="290" rx="64" ry="45"/></g>
+<use xlink:href="#shrub" transform="translate(285 287) scale(1.24)"/><use xlink:href="#shrub" transform="translate(69 280) scale(1.44)"/>
+<path d="M0 245Q123 255 167 288H0" fill="#6acd9b"/>
+<g fill="#fff7b0"><circle cx="142" cy="212" r="3"/><circle cx="160" cy="218" r="2"/><circle cx="157" cy="205" r="3"/><circle cx="282" cy="226" r="2"/><circle cx="331" cy="268" r="3"/><circle cx="353" cy="255" r="4"/><circle cx="357" cy="271" r="3"/></g>
+</g></svg>

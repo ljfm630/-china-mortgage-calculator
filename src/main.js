@@ -1,826 +1,404 @@
-import { projectLoan, simulatePrepayment, suggestedPrepayment } from './mortgage.js'
+import { fromCents, toCents } from './mortgage.js'
 import { renderSimulationResult } from './simulation-view.js'
-import { calculateExtraPrepayment } from './payment-plan.js'
-import { simulateFuturePlan } from './future-plan.js'
+import { loadBook, saveBook, clearBook, restorePayload, readRestoreLink, types, methods } from './local-restore.js'
+import { currentMonthValue, historyExtraPrincipal, overview, project, history, quote, record, undo } from './ledger.js'
+import { icon } from './icons.js'
 
-const STORAGE_KEY = 'gjj-prepayment-planner-v3'
-const PROFILE_STORAGE_KEY = 'gjj-loan-profile-v1'
-const FUTURE_PLAN_STORAGE_KEY = 'gjj-future-payment-plan-v1'
-const HISTORY_STORAGE_KEY = 'gjj-historical-prepayment-v2'
-const MONTHLY_UPDATE_STORAGE_KEY = 'gjj-monthly-update-v1'
-const DEFAULTS = {
-  currentBalance: 0,
-  minimumPayment: 0,
-  savings: 0,
-  totalMonthlyPayment: 0,
-}
-const PROFILE_DEFAULTS = {
-  originalPrincipal: 0,
-  annualRate: 0,
-  officialRemainingMonths: 0,
-  loanDate: '',
-  repaymentMethod: '',
-  originalTermMonths: 0,
-  paidInterest: 0,
-}
-const loanProfile = { ...PROFILE_DEFAULTS, ...loadLoanProfile() }
+const $ = selector => document.querySelector(selector)
+const money = value => value == null ? '—' : value.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+const yuan = value => money(value) + ' 元'
+const percent = value => value.toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:4}) + '%'
+const clone = value => JSON.parse(JSON.stringify(value))
+const routes = { home: ['首页','LayoutDashboard'], records:['还款记录','History'], prepay:['提前还款','Calculator'] }
+const rowNames = { monthly:'月供还款', early:'提前还款', snapshot:'月度更新', legacy:'历史提前还款' }
 
-const stored = loadStoredState()
-const state = { ...DEFAULTS, ...stored }
-// 新口径：用户输入“本月计划总还款额”，其中已经包含当月最低还款额。
-if (stored.totalMonthlyPayment === undefined) {
-  state.totalMonthlyPayment = suggestedPrepayment(state.savings, 50_000)
-}
-let totalPaymentWasEdited = stored.totalMonthlyPayment !== undefined
-let futurePlanEntries = loadFuturePlan()
-let historicalPrepayments = loadHistoricalPrepayments()
-let monthlyUpdates = loadMonthlyUpdates()
+let book, demo = false, loadError = false
+let hidden = false, filter = 'all', pageSize = 12, route = 'home'
+let amount = '100000', priority = 'auto', reducePayment = false
+let timeout, pendingRestore
+const show = n => hidden ? '••••••' : money(n)
+const action = (id, label, symbol, cls = '', data = '') => `<button class="${cls}" type="button" data-action="${id}" ${data}>${symbol ? icon(symbol) : ''}${label}</button>`
+const closeButton = '<button type="button" data-action="close" aria-label="关闭">' + icon('X') + '</button>'
+const badge = kind => `<span class="badge ${kind}">${icon(kind === 'fund' ? 'Landmark' : 'Building2')}</span>`
 
-const $ = (selector) => document.querySelector(selector)
-const requiredElement = (selector) => {
-  const element = $(selector)
-  if (!element) throw new Error(`页面缺少必需元素：${selector}`)
-  return element
+// 全部为虚构的体验数据，不写入存储，真实账本优先。
+function example() {
+  const loans = {}
+  for (const [kind, originalPrincipal, currentBalance, annualRate] of [['fund',600000,426300,2.6],['bank',900000,658200,3.45]]) {
+    const loan = loans[kind] = {
+      state:{currentBalance,minimumPayment:0},
+      loanProfile:{originalPrincipal, annualRate, officialRemainingMonths:216, repaymentMethod:'等额本息', paidInterest:0},
+      records:[], undoFrom:0,
+    }
+    const step = project(loan).firstPaymentBefore
+    for (let i=3; i>=1; i--) {
+      const now = new Date()
+      const month = currentMonthValue(new Date(now.getFullYear(),now.getMonth()-i,1))
+      const interest = fromCents(toCents(step.interest) + i * 400)
+      const principal = fromCents(toCents(step.payment)-toCents(interest))
+      loan.records.push({month,type:'monthly',principal,interest,fee:0,balance:fromCents(toCents(currentBalance)+toCents(step.principal)*(i-1)-200*i*(i-1)),previousMonths:216+i})
+      loan.loanProfile.paidInterest += interest
+    }
+    loan.undoFrom = loan.records.length
+  }
+  return restorePayload({version:6,loans})
 }
-const money = (value) => `${new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 }).format(Number.isFinite(value) ? value : 0)} 元`
-const initialSimulation = profileReady() ? simulatePrepayment({
-  currentPrincipal: state.currentBalance,
-  prepaymentAmount: calculateExtraPrepayment(state.totalMonthlyPayment, state.minimumPayment),
-  annualRate: loanProfile.annualRate,
-  currentMinimumPayment: state.minimumPayment,
-  officialRemainingMonths: loanProfile.officialRemainingMonths,
-}) : null
+
+try { book = loadBook(localStorage) }
+catch { loadError = true }
+if (!book) { book = example(); demo = true }
 
 $('#app').innerHTML = `
-  <header class="page-header">
-    <span class="eyebrow">个人还款规划</span>
-    <h1>我的公积金还款规划</h1>
-    <p>看清现在，决定本月，减少未来利息。</p>
-  </header>
-
-  <main>
-    <section class="card" aria-labelledby="loan-title">
-      <div class="section-heading">
-        <span class="section-icon" aria-hidden="true">贷</span>
-        <div><span class="eyebrow">先看现在</span><h2 id="loan-title">房贷总览</h2></div>
-      </div>
-
-      <div class="input-list">
-        ${moneyInput('currentBalance', '当前贷款余额', '以公积金系统实际显示为准')}
-        ${moneyInput('minimumPayment', '当前最低还款额', '以公积金系统实际显示为准')}
-      </div>
-
-      <dl class="facts facts-primary">
-        <div><dt>当前年利率</dt><dd id="annualRateDisplay">—</dd></div>
-        <div><dt>当前实际剩余期数</dt><dd id="officialRemainingMonths">—</dd></div>
-      </dl>
-
-      <div class="repayment-progress" aria-label="还贷进度">
-        <div class="progress-block">
-          <div class="progress-head">
-            <span>本金偿还进度</span>
-            <strong id="principalProgressPercent">—</strong>
-          </div>
-          <div class="progress-track" aria-hidden="true"><div id="principalProgressFill" class="progress-fill"></div></div>
-          <div class="progress-stats">
-            <div><span>已偿还本金</span><strong id="principalRepaid">—</strong></div>
-            <div><span>当前剩余本金</span><strong id="principalRemaining">—</strong></div>
-          </div>
+  <header class="page-header"><div class="container between">
+    <a class="brand" href="#home"><img src="./icon.svg" alt="">还款规划</a>
+    <nav>${Object.entries(routes).map(([id,[title,symbol]]) => `<a href="#${id}">${icon(symbol)}${title}</a>`).join('')}</nav>
+    <div class="tools flex">${action('backup','备份恢复','DatabaseBackup')}${action('settings','贷款设置','Settings')}</div>
+  </div></header>
+  <main class="container"></main>
+  <footer>${icon('ShieldCheck')} 账本仅保存在本机浏览器，请定期备份</footer>
+  <dialog aria-labelledby="dialogTitle"></dialog><div role="status" id="toast" hidden></div>`
+function toast(message) {
+  clearTimeout(timeout)
+  $('#toast').textContent = message
+  $('#toast').hidden = false
+  timeout = setTimeout(() => $('#toast').hidden = true, 2800)
+}
+function heading() {
+  const title = route === 'home' ? '我的房贷' : routes[route][0]
+  return `<div class="heading between"><div class="flex"><h1>${title}</h1>${demo?'<span class="pill">示例账本</span>':''}</div>
+  <div class="flex">${demo ? action('settings','添加我的贷款',null,'outline') : ''}
+  ${route !== 'prepay' && overview(book).balance ? action('record','记录还款','Plus','primary'):''}</div></div>
+  ${loadError?'<p class="warning">原账本读取失败，已停止写入。当前展示示例，请先检查本机数据或恢复备份。</p>':''}`
+}
+function renderHome(summary) {
+  const {items,balance,repaid,original,percent:progress,months,payment} = summary
+  return `<div class="overview">
+    <section class="card hero" aria-label="还贷进度">
+      <div class="balance-label flex">剩余本金（元）<button type="button" data-action="hide" aria-label="${hidden?'显示':'隐藏'}金额">${icon(hidden?'EyeOff':'Eye')}</button></div>
+      <strong id="principalRemaining" class="big">${show(balance)}</strong>
+      <div class="repayment-progress">
+        <div class="progress-head"><span>已还本金 <b id="principalProgressPercent">${progress}%</b></span><span>${!balance?'已结清':months?'剩余 '+months+' 期':'待补充期数'}</span></div>
+        <div class="progress-track"><div id="principalProgressFill" class="progress-fill" style="width:${progress}%"></div></div>
+        <div class="progress-stats">
+          <div><span>贷款总额（元）</span><strong>${show(original)}</strong></div>
+          <div><span>已还本金（元）</span><strong id="principalRepaid">${show(repaid)}</strong></div>
         </div>
-
-        <div class="interest-cost">
-          <span>累计已支付利息</span>
-          <strong id="paidInterestDisplay">—</strong>
-          <small>按你录入的实际累计利息显示，用来提醒已经发生的融资成本。</small>
-        </div>
-
-        <div class="future-interest-summary" aria-label="从今天开始的未来利息">
-          <div>
-            <span>原计划未来利息</span>
-            <strong id="baselineRemainingInterest">—</strong>
-          </div>
-          <div>
-            <span>当前计划已省</span>
-            <strong id="interestReducedAmount">—</strong>
-          </div>
-          <div>
-            <span>计划后剩余利息</span>
-            <strong id="remainingFutureInterest">—</strong>
-          </div>
-        </div>
-
-        <small>从今天开始计算：原计划=以后只按当前最低还款；已省=本月与未来计划带来的预计省息；剩余=原计划未来利息−已省。</small>
-      </div>
-
-      <details class="loan-details">
-        <summary>贷款详情</summary>
-        <dl class="facts facts-secondary">
-          <div><dt>放款日期</dt><dd id="loanDateDisplay">—</dd></div>
-          <div><dt>还款方式</dt><dd id="repaymentMethodDisplay">—</dd></div>
-          <div><dt>原贷款金额</dt><dd id="originalPrincipalDisplay">—</dd></div>
-          <div><dt>原贷款期限</dt><dd id="originalTermDisplay">—</dd></div>
-        </dl>
-
-      </details>
-    </section>
-
-    <section class="card monthly-update-card" aria-labelledby="monthly-update-title">
-      <div class="section-heading">
-        <span class="section-icon green-icon" aria-hidden="true">更</span>
-        <div><span class="eyebrow">每月还款后更新一次</span><h2 id="monthly-update-title">本月数据更新</h2></div>
-      </div>
-      <p class="utility-copy">只填两个数：公积金官网最新贷款余额 + 本月实际利息。保存后自动更新累计利息、本金进度和未来利息测算。</p>
-      <div class="monthly-update-grid">
-        <label class="money-field">
-          <span>更新月份</span>
-          <div class="money-input"><input id="monthlyUpdateMonth" type="month" aria-label="更新月份"></div>
-        </label>
-        ${plainMoneyInput('monthlyUpdateBalance', '最新贷款余额')}
-        ${plainMoneyInput('monthlyUpdateInterest', '本月实际利息')}
-      </div>
-      <button id="saveMonthlyUpdate" class="primary-button" type="button">保存本月数据</button>
-      <p id="monthlyUpdateHint" class="field-note" hidden></p>
-      <div class="monthly-update-status">
-        <span>已更新月份</span><strong id="monthlyUpdateCount">0 次</strong>
       </div>
     </section>
-
-    <section class="card" aria-labelledby="fund-title">
-      <div class="section-heading">
-        <span class="section-icon green-icon" aria-hidden="true">¥</span>
-        <div><span class="eyebrow">再做决定</span><h2 id="fund-title">本月可用资金</h2></div>
-      </div>
-
-      ${moneyInput('savings', '当前可支配存款')}
-      <div class="reserve-row"><span>安全储备金</span><strong>${money(50_000)}</strong></div>
-      <div class="available-result">
-        <span>可用于提前还款金额</span>
-        <strong id="availableAmount">—</strong>
-        <small>仅使用超过 50,000 元安全储备的部分</small>
-      </div>
-    </section>
-
-    <section class="card" aria-labelledby="simulation-title">
-      <div class="section-heading">
-        <span class="section-icon" aria-hidden="true">算</span>
-        <div><span class="eyebrow">本月怎么还</span><h2 id="simulation-title">本月还款决策</h2></div>
-      </div>
-
-      ${moneyInput('totalMonthlyPayment', '本月计划总还款额')}
-      <p id="amountWarning" class="field-note" hidden></p>
-
-      <div class="payment-breakdown">
-        <div><span>最低还款</span><strong id="minimumPaymentDisplay">—</strong></div>
-        <div><span>额外提前还本</span><strong id="extraPrepaymentDisplay">—</strong></div>
-      </div>
-      <strong id="totalMonthlyPaymentDisplay" class="sr-only">—</strong>
-
-      <div class="result-grid">
-        <div><span>预计剩余</span><strong id="plannedMonths">${initialSimulation ? initialSimulation.estimatedMonthsAfter + ' 期（规划测算）' : '待设置'}</strong></div>
-        <div><span>预计缩短</span><strong id="monthsSaved">—</strong></div>
-        <div><span>预计节省利息</span><strong id="interestSaved">—</strong></div>
-      </div>
-
-      <details class="calculation-details">
-        <summary>查看测算明细</summary>
-        <div class="principal-flow" aria-label="提前还款前后本金">
-          <div><span>还款前本金</span><strong id="principalBefore">—</strong></div>
-          <span class="flow-arrow" aria-hidden="true">→</span>
-          <div><span>还款后本金</span><strong id="principalAfter">—</strong></div>
-        </div>
-        <div class="applied-row"><span>实际额外提前还本</span><strong id="appliedAmount">—</strong></div>
-      </details>
-      <p class="assumption">测算用于个人规划，实际余额、最低还款额、期限和利息以国管公积金系统为准。<b id="monthsSavedText" class="sr-only">—</b></p>
-    </section>
-
-    <section class="card" aria-labelledby="future-plan-title">
-      <div class="section-heading">
-        <span class="section-icon" aria-hidden="true">策</span>
-        <div><span class="eyebrow">再看未来</span><h2 id="future-plan-title">我的还款路线</h2></div>
-      </div>
-
-      <div class="future-current">
-        <span>本月计划（来自上方）</span>
-        <strong id="futureCurrentPayment">—</strong>
-      </div>
-
-      <div class="future-form">
-        <label class="money-field">
-          <span>计划月份</span>
-          <div class="money-input"><input id="futurePlanMonth" type="month" aria-label="计划月份"></div>
-        </label>
-        ${plainMoneyInput('futurePlanTotal', '该月计划总还款额')}
-      </div>
-      <button id="addFuturePlan" class="primary-button" type="button">加入未来计划</button>
-      <p id="futurePlanHint" class="field-note" hidden></p>
-
-      <div id="futurePlanList" class="future-list"></div>
-
-      <div class="future-summary">
-        <div><span>叠加计划后预计剩余</span><strong id="futurePlannedMonths">—</strong></div>
-        <div><span>预计累计缩短</span><strong id="futureMonthsSaved">—</strong></div>
-        <div><span id="futureInterestSavedLabel">未来累计预计省息</span><strong id="futureInterestSaved">—</strong></div>
-        <div><span>预计结清</span><strong id="futurePayoffDate">—</strong></div>
-      </div>
-      <div class="future-actions"><button id="clearFuturePlan" class="secondary-button" type="button">清空未来计划</button></div>
-      <p class="history-local-note">余额为从当前月份起连续执行计划后的累计预计值；每月总还款会先覆盖当月预计利息，剩余部分才减少本金。</p>
-    </section>
-
-    <section class="card" aria-labelledby="history-title">
-      <div class="section-heading">
-        <span class="section-icon" aria-hidden="true">史</span>
-        <div><span class="eyebrow">过去的提前还款 · 仅保存在本设备</span><h2 id="history-title">历史提前还款记录</h2></div>
-      </div>
-      <p class="utility-copy">每次提前还款单独记一笔，系统自动累计叠加。只需要照公积金官网填写总还款、本金、利息和当月正常还款额。</p>
-
-      <div class="history-form">
-        <label class="money-field">
-          <span>还款月份</span>
-          <div class="money-input"><input id="historyMonth" type="month" aria-label="历史还款月份"></div>
-        </label>
-        ${plainMoneyInput('historyActualPayment', '实际总还款')}
-        ${plainMoneyInput('historyPrincipal', '其中本金')}
-        ${plainMoneyInput('historyInterest', '其中利息')}
-        ${plainMoneyInput('historyNormalPayment', '当月正常还款额')}
-      </div>
-      <button id="addHistoricalPrepayment" class="primary-button" type="button">加入还款记录</button>
-      <p id="historyHint" class="field-note" hidden></p>
-
-      <div class="history-count-row"><span>累计已记录</span><strong id="historicalRecordCount">0 次</strong></div><div id="historicalPrepaymentList" class="future-list"></div>
-
-      <div class="history-relief-summary">
-        <div><span>累计额外还本</span><strong id="historicalExtraPrincipal">—</strong></div>
-        <div><span>历史已省利息</span><strong id="historicalInterestSaved">待校准</strong></div>
-        <div><span id="futurePlannedInterestSavedLabel">未来累计预计省息</span><strong id="futurePlannedInterestSavedInHistory">—</strong></div>
-      </div>
-      <p class="history-local-note">“历史累计额外还本”按官网本金、利息和当月正常还款额精确拆分；“历史已省利息”暂不显示估算值，等历史路径校准完成后再开启，避免给出虚高数字。</p>
-    </section>
-
-    <section class="card profile-card" aria-labelledby="profile-title">
-      <div class="section-heading"><span class="section-icon" aria-hidden="true">设</span><div><span class="eyebrow">设置 · 不常改</span><h2 id="profile-title">贷款参数</h2></div></div>
-      <p class="utility-copy">这些参数只保存在当前设备。平时不用反复查看，需要变更时再来这里修改。</p>
-      <div class="profile-grid">
-        ${profileInput('profileOriginalPrincipal', '原贷款金额', 'originalPrincipal', 'number')}
-        ${profileInput('profileAnnualRate', '当前年利率', 'annualRate', 'number')}
-        ${profileInput('profileOfficialRemainingMonths', '当前实际剩余期数', 'officialRemainingMonths', 'number')}
-        ${profileInput('profileLoanDate', '放款日期', 'loanDate', 'date')}
-        ${repaymentMethodInput()}
-        ${profileInput('profileOriginalTermMonths', '原贷款期限（月）', 'originalTermMonths', 'number')}
-        ${profileInput('profilePaidInterest', '累计已支付利息', 'paidInterest', 'number')}
-      </div>
-      <p id="profileHint" class="field-note" hidden></p>
-    </section>
-
-    <section class="card utility-card" aria-labelledby="data-title">
-      <div class="section-heading"><span class="section-icon" aria-hidden="true">存</span><div><span class="eyebrow">长期使用</span><h2 id="data-title">数据备份</h2></div></div>
-      <p class="utility-copy">把当前贷款数据和未来计划保存下来，换手机或清理浏览器后也能恢复。</p>
-      <div class="utility-actions"><button id="exportData" class="secondary-button" type="button">导出数据</button><button id="importData" class="secondary-button" type="button">导入数据</button><input id="importDataFile" type="file" accept="application/json,.json" hidden></div>
-      <p id="dataHint" class="field-note" hidden></p>
-    </section>
-  </main>
-
-  <footer>本页面为个人还款规划工具。实际贷款余额、最低还款额、利息及提前还款规则，以国管住房公积金管理中心系统为准。</footer>
-`
-
-function moneyInput(key, label, hint = '') {
-  return `<label class="money-field">
-    <span>${label}</span>
-    <div class="money-input"><input id="${key}" data-key="${key}" type="number" min="0" step="0.01" inputmode="decimal" aria-label="${label}"><b>元</b></div>
-    ${hint ? `<small>${hint}</small>` : ''}
-  </label>`
+    <section class="card loans">
+      <div class="between"><h2>${icon('CalendarDays')}下期月供（元）</h2>${action('prepay','提前还款 '+icon('ChevronRight'),null,'link')}</div>
+      <strong class="big">${payment == null?'请完善贷款设置':show(payment)}</strong>
+      <div class="loan-list">${items.map(({kind,loan,due}) => `
+        <button class="loan" data-action="settings" data-kind="${kind}">${badge(kind)}
+          <span><b>${types[kind]}</b> <span class="rate ${kind}">${percent(loan.loanProfile.annualRate)}</span>
+          <small>剩余本金 ${show(loan.state.currentBalance)} 元</small></span>
+          <strong>${loan.state.currentBalance?'¥ '+show(due):'已结清'}</strong>
+        </button>`).join('')}</div>
+    </section></div>`
 }
-
-function plainMoneyInput(id, label) {
-  return `<label class="money-field">
-    <span>${label}</span>
-    <div class="money-input"><input id="${id}" type="number" min="0" step="0.01" inputmode="decimal" aria-label="${label}"><b>元</b></div>
-  </label>`
+function renderHistory() {
+  const home = route === 'home'
+  const rows = history(book).map((row,id)=>({...row,id})).filter(r=>home || filter==='all' || r.kind===filter)
+  const count = home ? 4 : pageSize
+  const interest = home || filter==='all' ? overview(book).interest : book.loans[filter].loanProfile.paidInterest
+  return `<section class="card history">
+    <div class="between"><h2>${icon('History')}${home?'最近还款':'还款明细'}</h2>
+    ${home ? action('records','查看全部 '+icon('ChevronRight'),null,'link') :
+      '<span class="muted">已录利息合计 '+show(interest)+' 元</span>'}</div>
+    ${!home && Object.keys(book.loans).length===2 ? segments('filter', [['all','全部'],['fund','公积金'],['bank','商贷']],filter) : ''}
+    ${rows.length ? `
+      <div class="tr th"><span>还款月份</span><span>贷款类型</span><span>还款类型</span><span>本金（元）</span><span>利息（元）</span><span>合计（元）</span><span></span></div>
+      ${rows.slice(0,count).map(r => `<button class="tr entry" data-action="detail" data-id="${r.id}">
+        <span>${r.month.replace('-',' 年 ')} 月</span>
+        <span class="flex">${badge(r.kind)}${types[r.kind]}</span>
+        <span><span class="type ${r.type}">${rowNames[r.type]}</span></span>
+        <span>${show(r.principal)}</span><span>${show(r.interest)}</span>
+        <strong>${r.type==='snapshot'?'查看余额':show(fromCents(toCents(r.principal)+toCents(r.interest)+toCents(r.fee)))}</strong>
+        ${icon('ChevronRight')}</button>`).join('')}
+      ${!home && rows.length>count ? action('more','加载更多','ChevronDown','link center'):''}` :
+      '<div class="empty">暂无还款记录</div>'}
+  </section>`
 }
-
-function repaymentMethodInput() {
-  const options = ['', '自由还款', '等额本息', '等额本金', '其他']
-  return `<label class="money-field profile-field"><span>还款方式</span><div class="money-input select-input"><select id="profileRepaymentMethod" data-profile-key="repaymentMethod" aria-label="还款方式">${options.map((value) => `<option value="${value}">${value || '请选择'}</option>`).join('')}</select></div></label>`
+function segments(name, items, selected) {
+  return `<div class="segments">${items.map(([value,label])=>`<button type="button" data-action="${name}" data-value="${value}" aria-pressed="${value===selected}">${label}</button>`).join('')}</div>`
 }
-
-function profileInput(id, label, key, type) {
-  const suffix = key === 'annualRate' ? '%' : (key === 'originalPrincipal' ? '元' : (key === 'originalTermMonths' || key === 'officialRemainingMonths' ? '月' : ''))
-  return '<label class="money-field profile-field"><span>'+label+'</span><div class="money-input"><input id="'+id+'" data-profile-key="'+key+'" type="'+type+'" min="0" step="0.01" inputmode="decimal" aria-label="'+label+'"><b>'+suffix+'</b></div></label>'
+function field(id,label,value='',unit='元',required=true) {
+  return `<label class="money-field"><span>${label}</span><span class="money-input"><input id="${id}" name="${id}" type="text" inputmode="decimal" autocomplete="off" value="${typeof value === 'number'?value:''}" placeholder="请输入" ${required?'required':''}><b>${unit}</b></span></label>`
 }
-
-const simulationElements = {
-  principalBefore: requiredElement('#principalBefore'),
-  appliedAmount: requiredElement('#appliedAmount'),
-  principalAfter: requiredElement('#principalAfter'),
-  plannedMonths: requiredElement('#plannedMonths'),
-  interestSaved: requiredElement('#interestSaved'),
-  monthsSaved: requiredElement('#monthsSaved'),
-  monthsSavedText: requiredElement('#monthsSavedText'),
+function renderPrepayment(summary) {
+  if (!summary.balance) return '<div class="card empty">贷款已经结清</div>'
+  const available = summary.items.filter(i=>i.loan.state.currentBalance)
+  const flexible = available.some(i=>i.loan.loanProfile.repaymentMethod==='自由还款')
+  if (flexible) reducePayment=false
+  return `<div class="simulation">
+    <section class="card">
+      <h2>${icon('Calculator')}提前还款试算</h2>
+      ${field('amount','提前还款金额')}
+      <div class="quick flex">${[50000,100000,200000].filter(n=>n<summary.balance).concat(summary.balance).map(v => action('amount',v===summary.balance?'全部':v/10000+' 万',null,'','data-value="'+v+'"')).join('')}</div>
+      ${available.length>1?'<p class="label">优先偿还</p>'+segments('priority',[['auto','高利率优先'],['fund','公积金'],['bank','商贷']],priority):''}
+      ${flexible ? '<p class="info">自由还款按当前月供持续还款，预计期数可能与合同剩余期数不同。</p>':'<p class="label">还款方式</p>'+segments('mode',[['short','缩短期限'],['lower','减少月供']],reducePayment?'lower':'short')}
+      <p class="info">按现在偿还本金、利率不变估算，不含违约金和日息。超出优先贷款余额的部分会分配到另一笔。请以银行结果为准。</p>
+    </section>
+    <section class="card"><h2>${icon('TrendingDown')}省息结果</h2>
+      <div id="result" aria-live="polite">
+        <div class="saving"><span>预计节省利息（元）</span><strong class="big" id="interestSaved"></strong></div>
+        <div id="comparisons"></div><div id="parts"></div>
+        ${action('apply','记录这笔提前还款','Plus','primary full')}
+      </div><p id="calcError" role="alert" class="warning" hidden></p>
+    </section></div>`
 }
-
-requiredElement('#futurePlanMonth').value = nextMonthValue()
-requiredElement('#historyMonth').value = previousMonthValue()
-requiredElement('#monthlyUpdateMonth').value = currentMonthValue()
-requiredElement('#futurePlanTotal').value = state.totalMonthlyPayment
-renderProfile()
-renderFuturePlan()
-renderHistoricalPrepayments()
-renderMonthlyUpdateStatus()
-
-
+function readAmount() {
+  if (!/^\d{1,10}(\.\d{1,2})?$/.test(amount)) throw Error('请输入有效金额，最多两位小数。')
+  return quote(book, Number(amount),priority,reducePayment)
+}
+function simulate() {
+  document.querySelectorAll('.quick button').forEach(b => b.setAttribute('aria-pressed',Number(b.dataset.value)===Number(amount)))
+  try {
+    const result = readAmount()
+    renderSimulationResult(result, show)
+    $('#calcError').hidden = true
+    $('#result').hidden = false
+  } catch (err) {
+    $('#result').hidden = true
+    $('#calcError').textContent = err.message
+    $('#calcError').hidden = false
+  }
+}
 function render() {
-  document.querySelectorAll('[data-key]').forEach((input) => {
-    if (document.activeElement !== input) input.value = state[input.dataset.key]
-  })
-
-  const originalPrincipal = loanProfile.originalPrincipal
-  const repaidPrincipal = Math.max(0, originalPrincipal - state.currentBalance)
-  const progressPercent = originalPrincipal > 0
-    ? Math.min(100, Math.max(0, repaidPrincipal / originalPrincipal * 100))
-    : 0
-  $('#principalRepaid').textContent = money(repaidPrincipal)
-  $('#principalRemaining').textContent = money(state.currentBalance)
-  $('#principalProgressPercent').textContent = `${progressPercent.toFixed(1)}%`
-  $('#principalProgressFill').style.width = `${progressPercent.toFixed(1)}%`
-  const paidInterest = Math.max(0, Number(loanProfile.paidInterest) || 0)
-  $('#paidInterestDisplay').textContent = paidInterest > 0 ? money(paidInterest) : '未填写'
-
-  const available = suggestedPrepayment(state.savings, 50_000)
-  $('#availableAmount').textContent = money(available)
-
-  const totalMonthlyPayment = Math.max(0, state.totalMonthlyPayment)
-  const extraPrepayment = calculateExtraPrepayment(totalMonthlyPayment, state.minimumPayment)
-  $('#totalMonthlyPaymentDisplay').textContent = money(totalMonthlyPayment)
-  $('#minimumPaymentDisplay').textContent = money(state.minimumPayment)
-  $('#extraPrepaymentDisplay').textContent = money(extraPrepayment)
-
-  if (!profileReady()) { setCalculationUnavailable(); localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); renderFuturePlan(); renderProfile(); return }
-
-  const result = simulatePrepayment({
-    currentPrincipal: state.currentBalance,
-    prepaymentAmount: extraPrepayment,
-    annualRate: loanProfile.annualRate,
-    currentMinimumPayment: state.minimumPayment,
-    officialRemainingMonths: loanProfile.officialRemainingMonths,
-  })
-
-  renderSimulationResult(simulationElements, result, money)
-
-  const baselineProjection = projectLoan({
-    principal: state.currentBalance,
-    annualRate: loanProfile.annualRate,
-    monthlyPayment: state.minimumPayment,
-  })
-  const baselineRemainingInterest = baselineProjection.payable ? baselineProjection.totalInterest : 0
-  let futurePlanInterestSaved = Math.max(0, Number(result.estimatedInterestSaved) || 0)
-  try {
-    const currentMonth = currentMonthValue()
-    const fullFuturePlan = simulateFuturePlan({
-      currentPrincipal: state.currentBalance,
-      annualRate: loanProfile.annualRate,
-      currentMinimumPayment: state.minimumPayment,
-      officialRemainingMonths: loanProfile.officialRemainingMonths,
-      startMonth: currentMonth,
-      entries: [{ month: currentMonth, totalPayment: state.totalMonthlyPayment }, ...futurePlanEntries],
+  const summary = overview(book)
+  $('main').innerHTML = heading() + (route==='home'? renderHome(summary)+renderHistory():route==='records'?renderHistory():renderPrepayment(summary))
+  document.querySelectorAll('nav a').forEach(a => a.setAttribute('aria-current',a.hash==='#'+route?'page':'false'))
+  if ($('#amount')) { $('#amount').value=amount; simulate() }
+}
+function navigate() {
+  route = Object.hasOwn(routes,location.hash.slice(1)) ? location.hash.slice(1) : 'home'
+  filter='all'; pageSize=12
+  render()
+  window.scrollTo(0,0)
+}
+const dialog = $('dialog')
+function modal(title, content, submitText, handler) {
+  dialog.innerHTML = `<form><div class="between"><h2 id="dialogTitle">${title}</h2>${closeButton}</div>
+    <div class="content">${content}</div><div class="dialog-end">
+    <p class="warning" id="formError" role="alert" hidden></p>
+    ${submitText?'<button class="primary full" type="submit">'+submitText+'</button>':''}</div></form>`
+  $('form').onsubmit = event => {
+    event.preventDefault()
+    try { handler?.() }
+    catch(error) { formError(error.message) }
+  }
+  if (!dialog.open) dialog.showModal()
+  $('.content').scrollTop=0
+}
+function formError(message) {
+  $('#formError').hidden = false
+  $('#formError').textContent = message
+}
+function commit(next, message, real=false) {
+  if (real || !demo) {
+    if (loadError && !real) throw Error('原数据未能读取，请先恢复账本。')
+    book = saveBook(localStorage,next)
+    demo=false;loadError=false
+  } else book = next
+  amount = String(Math.min(100000, overview(book).balance))
+  priority='auto';reducePayment=false
+  dialog.close()
+  if (location.hash !== '#home') location.hash = 'home'
+  else navigate()
+  toast(demo?'示例操作，仅本次体验有效':message)
+}
+function numeric(id, label, places = 2) {
+  const raw = $('#'+id).value.trim()
+  if (!/^\d{1,10}(\.\d{1,4})?$/.test(raw) || (raw.split('.')[1]?.length || 0) > places) throw Error('请核对'+label+'的数值和小数位数。')
+  return Number(raw)
+}
+function settings(preferred) {
+  const current = demo ? {} : book.loans
+  const existing = Object.keys(current)
+  const kind = preferred || existing[0] || 'fund'
+  const forms = Object.keys(types).map(id=>{
+    const {state={}, loanProfile:p={}} = current[id] || {}
+    const method = p.repaymentMethod || '等额本息'
+    return `<fieldset id="${id}Settings">
+      <legend class="flex">${badge(id)}${types[id]}</legend>
+      <div class="pair">${field(id+'Original','原贷款本金',p.originalPrincipal)}${field(id+'Balance','当前剩余本金',state.currentBalance)}
+      ${field(id+'Rate','当前年利率',p.annualRate,'%')}${field(id+'Months','剩余期数',p.officialRemainingMonths,'期')}</div>
+      <label class="money-field"><span>还款方式</span><select id="${id}Method">${methods.map(m=>`<option ${m===method?'selected':''}>${m}</option>`).join('')}</select></label>
+      ${field(id+'Payment','当前最低还款额',state.minimumPayment || '')}
+      <details><summary>累计已付利息（选填）</summary>${field(id+'Interest','已付利息合计',p.paidInterest??0,'元',false)}</details>
+    </fieldset>`
+  }).join('')
+  const selected = existing.length===2?'both':kind
+  const modes = [['fund','公积金'],['bank','商业贷款'],['both','组合贷款']].filter(([v])=>v==='both'||!existing.length||existing.includes(v))
+  modal(demo?'添加我的贷款':'贷款设置',`
+    ${demo?'<p class="info">填写自己的贷款数据，示例记录不会带入。</p>':''}
+    ${modes.length>1 ? '<div id="loanType">'+segments('kind',modes,selected)+'</div>':''}
+    ${forms}<p class="info">按最新账单填写。修改贷款参数后，之前的还款记录仍保留，但不再支持撤销。</p>`,
+    '保存贷款',()=>{
+      if(loadError) throw Error('请先备份原数据或使用备份恢复功能。')
+      const next = demo ? {version:6,loans:{}} : clone(book)
+      for (const id of Object.keys(types)) {
+        if ($('#'+id+'Settings').disabled) continue
+        const old = current[id]
+        const repaymentMethod = $('#'+id+'Method').value
+        const currentBalance = numeric(id+'Balance','剩余本金')
+        const originalPrincipal = numeric(id+'Original','原贷款本金')
+        const officialRemainingMonths = numeric(id+'Months','剩余期数',0)
+        const annualRate = numeric(id+'Rate','年利率',4)
+        const paidInterest = $('#'+id+'Interest').value.trim()?numeric(id+'Interest','已付利息'):0
+        if (!originalPrincipal || currentBalance>originalPrincipal) throw Error(types[id]+'原本金须大于 0 且不低于余额。')
+        if (annualRate>100 || officialRemainingMonths>1200 || !!officialRemainingMonths!==!!currentBalance) throw Error('请核对年利率和剩余期数，余额结清时填 0 期。')
+        const minimumPayment = repaymentMethod==='自由还款' && currentBalance?numeric(id+'Payment','最低还款额'):0
+        const loan = {
+          state: {...old?.state, currentBalance, minimumPayment},
+          loanProfile:{...old?.loanProfile, originalPrincipal,annualRate,officialRemainingMonths,repaymentMethod,paidInterest},
+          records: old?.records || [], undoFrom:old?.undoFrom||0,
+        }
+        project(loan)
+        if (old && JSON.stringify(old)!==JSON.stringify(loan)) loan.undoFrom=loan.records.length
+        next.loans[id]=loan
+      }
+      commit(next,'贷款已保存',true)
     })
-    if (fullFuturePlan.payable) futurePlanInterestSaved = Math.max(0, Number(fullFuturePlan.estimatedInterestSaved) || 0)
-  } catch {}
-  const interestReduced = futurePlanInterestSaved
-  const remainingFutureInterest = Math.max(0, baselineRemainingInterest - interestReduced)
-  $('#baselineRemainingInterest').textContent = baselineProjection.payable ? money(baselineRemainingInterest) : '待完善'
-  $('#interestReducedAmount').textContent = baselineProjection.payable ? money(interestReduced) : '待完善'
-  $('#remainingFutureInterest').textContent = baselineProjection.payable ? money(remainingFutureInterest) : '待完善'
-
-  const warning = $('#amountWarning')
-  const belowMinimum = totalMonthlyPayment < state.minimumPayment
-  const aboveAvailable = extraPrepayment > available
-  const abovePrincipal = extraPrepayment > state.currentBalance
-  warning.hidden = !belowMinimum && !aboveAvailable && !abovePrincipal
-  warning.textContent = belowMinimum
-    ? '本月计划总还款额低于当前最低还款额，请至少按系统最低还款额还款。'
-    : abovePrincipal
-      ? `额外提前还款超过当前本金，测算按 ${money(state.currentBalance)} 计算。`
-      : `额外提前还款超过当前可用资金 ${money(available)}，请确认不会动用安全储备。`
-
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(state))
-  renderFuturePlan()
-  renderHistoricalPrepayments()
-  renderMonthlyUpdateStatus()
-  renderProfile()
+  selectKind(selected)
+  if(existing.length===2 && preferred) $('#'+preferred+'Settings').scrollIntoView({block:'nearest'})
 }
-
-function historyExtraPrincipal(entry) {
-  const normalPrincipal = Math.max(0, Number(entry.normalPayment) - Number(entry.interest))
-  return Math.max(0, Number(entry.principal) - normalPrincipal)
-}
-
-function renderHistoricalPrepayments() {
-  const list = $('#historicalPrepaymentList')
-  $('#historicalRecordCount').textContent = `${historicalPrepayments.length} 次`
-  if (!historicalPrepayments.length) {
-    list.innerHTML = '<div class="history-empty">按官网记录加入过去明显多还的月份。系统会用“官网本金 − 正常月供中的本金”识别真正的额外还本。</div>'
-  } else {
-    list.innerHTML = historicalPrepayments.map((entry) => {
-      const extra = historyExtraPrincipal(entry)
-      return `
-        <article class="history-item">
-          <div class="history-date">${entry.month}</div>
-          <div class="history-item-grid">
-            <div><span>实际总还款</span><strong>${money(entry.actualPayment)}</strong></div>
-            <div><span>其中本金</span><strong>${money(entry.principal)}</strong></div>
-            <div><span>其中利息</span><strong>${money(entry.interest)}</strong></div>
-            <div><span>当月正常还款</span><strong>${money(entry.normalPayment)}</strong></div>
-            <div><span>识别为额外还本</span><strong>${money(extra)}</strong></div>
-          </div>
-          <button type="button" class="history-delete" data-history-month="${entry.month}">删除</button>
-        </article>
-      `
-    }).join('')
+function selectKind(kind) {
+  document.querySelectorAll('[data-action="kind"]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.value===kind))
+  for (const id of Object.keys(types)) {
+    const form = $('#'+id+'Settings')
+    form.disabled = form.hidden = kind!=='both' && kind!==id
+    const update = () => {
+      const input = $('#'+id+'Payment')
+      input.disabled = input.closest('label').hidden = $('#'+id+'Method').value!=='自由还款'
+    }
+    $('#'+id+'Method').onchange = update
+    update()
   }
-
-  const totalExtra = historicalPrepayments.reduce((sum, entry) => sum + historyExtraPrincipal(entry), 0)
-  $('#historicalExtraPrincipal').textContent = money(totalExtra)
-  $('#historicalInterestSaved').textContent = '待校准'
-
-  let futureSaved = 0
-  if (profileReady() && state.currentBalance > 0 && state.minimumPayment > 0) {
-    try {
-      const currentMonth = currentMonthValue()
-      const futureResult = simulateFuturePlan({
-        currentPrincipal: state.currentBalance,
-        annualRate: loanProfile.annualRate,
-        currentMinimumPayment: state.minimumPayment,
-        officialRemainingMonths: loanProfile.officialRemainingMonths,
-        startMonth: currentMonth,
-        entries: [{ month: currentMonth, totalPayment: state.totalMonthlyPayment }, ...futurePlanEntries],
-      })
-      futureSaved = futureResult.payable ? Math.max(0, Number(futureResult.estimatedInterestSaved) || 0) : 0
-    } catch {}
-  }
-  $('#futurePlannedInterestSavedInHistory').textContent = money(futureSaved)
-  $('#futurePlannedInterestSavedLabel').textContent = futurePlanEntries.length ? '未来累计预计省息' : '本月计划预计省息'
 }
-
-function renderFuturePlan() {
-  $('#futureCurrentPayment').textContent = money(state.totalMonthlyPayment)
-
-  const currentMonth = currentMonthValue()
-  const entries = [
-    { month: currentMonth, totalPayment: state.totalMonthlyPayment },
-    ...futurePlanEntries,
-  ]
-
-  let result
-  try {
-    if (!profileReady()) { $('#futurePlanHint').hidden = false; $('#futurePlanHint').textContent = '请先填写上方“我的贷款参数”。'; return }
-    result = simulateFuturePlan({
-      currentPrincipal: state.currentBalance,
-      annualRate: loanProfile.annualRate,
-      currentMinimumPayment: state.minimumPayment,
-      officialRemainingMonths: loanProfile.officialRemainingMonths,
-      startMonth: currentMonth,
-      entries,
+function detail(id) {
+  const r = history(book)[id]
+  const facts = [['贷款类型',types[r.kind]],['月份',r.month],['偿还本金',r.principal],['支付利息',r.interest],
+    ['额外还本',r.type==='legacy'?historyExtraPrincipal(r):undefined],['其他费用',r.fee||undefined],['还款后余额',r.balance]]
+  modal(rowNames[r.type], `<dl class="facts">${facts.filter(([,v])=>v!=null).map(([k,v])=>
+    `<div><dt>${k}</dt><dd>${typeof v==='number'?show(v)+' 元':v}</dd></div>`).join('')}</dl>
+    ${['snapshot','legacy'].includes(r.type)?'<p class="info">这是旧版存档，不会再次抵扣当前余额。</p>':''}
+    ${r.undo?action('undo','撤销本笔记录','Undo2','link center','data-kind="'+r.kind+'"'):''}`)
+}
+const demoNotice = () => demo ? '<p class="notice">正在体验示例账本，本次记录不会保存。</p>':''
+function monthField() {
+  return `<label class="money-field"><span>实际还款月份</span><input id="month" type="month" max="${currentMonthValue()}" value="${currentMonthValue()}" required></label>`
+}
+function monthly(selected) {
+  const available = Object.keys(book.loans).filter(k=>book.loans[k].state.currentBalance)
+  const kind = selected || available[0]
+  const loan = book.loans[kind]
+  let step
+  try { step = project(loan).firstPaymentBefore } catch {}
+  const previous = loan.loanProfile.officialRemainingMonths
+  modal('记录还款',demoNotice()+`
+    ${available.length>1 ? segments('monthlyKind',available.map(k=>[k,types[k]]),kind) : '<p class="label">'+types[kind]+'</p>'}
+    ${monthField()}
+    ${field('monthlyUpdateBalance','还款后剩余本金',step?.remaining)}
+    <div class="pair">${field('monthlyUpdateInterest','本月实际利息',step?.interest)}
+    ${field('remainingMonths','还款后剩余期数',step?.remaining===0?0:Math.max(0,previous-1),'期')}</div>
+    <p class="info">当前本金 ${yuan(loan.state.currentBalance)}。预填值为估算，请按实际账单核对。组合贷请分两笔记录。</p>
+    ${action('prepay','想记提前还款？先试算','Calculator','link center')}`, '保存还款',()=>{
+      const next=clone(book)
+      record(next,kind,{type:'monthly',month:$('#month').value,balance:numeric('monthlyUpdateBalance','剩余本金'),
+        interest:numeric('monthlyUpdateInterest','实际利息'),months:numeric('remainingMonths','期数',0)})
+      commit(next,'已记录'+types[kind]+'月供')
     })
-  } catch (error) {
-    $('#futurePlanHint').hidden = false
-    $('#futurePlanHint').textContent = error.message
-    return
-  }
-
-  const futureSteps = result.steps.filter((step) => step.month !== currentMonth)
-  const list = $('#futurePlanList')
-  if (!futureSteps.length) {
-    list.innerHTML = '<div class="history-empty">当前没有额外的未来月份计划。上方“本月计划”仍会参与省息测算；加入下个月或更晚的计划后，这里会累计显示未来路线。</div>'
-  } else {
-    list.innerHTML = futureSteps.map((step) => `
-      <article class="history-item">
-        <div class="history-date">${step.month}</div>
-        <div class="history-item-grid">
-          <div><span>该月总还款</span><strong>${money(step.totalPayment)}</strong></div>
-          <div><span>其中预计利息</span><strong>${money(step.estimatedInterestPayment)}</strong></div>
-          <div><span>该月预计减少本金</span><strong>${money(step.principalReduction)}</strong></div>
-          <div><span>其中额外提前还本</span><strong>${money(step.extraPrepayment)}</strong></div>
-          <div><span>执行至该月后预计余额</span><strong>${money(step.endingBalance)}</strong></div>
-          <div><span>本次预计节省利息</span><strong>${money(step.estimatedInterestSaved)}</strong></div>
-        </div>
-        <button type="button" class="history-delete" data-future-month="${step.month}">删除</button>
-      </article>
-    `).join('')
-  }
-
-  $('#futurePlannedMonths').textContent = result.payable ? `${result.estimatedMonthsAfter} 期` : '待完善'
-  $('#futureMonthsSaved').textContent = result.payable ? `${result.estimatedMonthsSaved} 个月` : '待完善'
-  $('#futureInterestSaved').textContent = result.payable ? money(result.estimatedInterestSaved) : '待完善'
-  const payoffDate = result.payable ? addMonthsToDate(new Date(), result.estimatedMonthsAfter) : null
-  $('#futurePayoffDate').textContent = payoffDate ? formatMonth(payoffDate) : '待完善'
+  $('#monthlyUpdateBalance').oninput=e=>{ if(e.target.value==='0') $('#remainingMonths').value=0 }
 }
-
+function apply() {
+  const result = readAmount()
+  const parts = result.parts.filter(r=>r.appliedPrepayment)
+  modal('记录提前还款',demoNotice()+monthField()+parts.map(r=>{
+    const loan=book.loans[r.kind]
+    const left=loan.loanProfile.repaymentMethod==='自由还款' && r.principalAfterPrepayment ? loan.loanProfile.officialRemainingMonths : r.estimatedMonthsAfter
+    return `<fieldset><legend>${types[r.kind]} · 还本 ${yuan(r.appliedPrepayment)}</legend>
+      <div class="pair">${field(r.kind+'Left','实际剩余期数',left,'期')}${field(r.kind+'Fee','其他费用',0)}</div></fieldset>`
+  }).join('')+'<p class="info">请按银行确认的剩余期数核对。仅记录已完成的还款，不会发起扣款。</p>', '确认记录',()=>{
+    const next=clone(book)
+    for(const r of parts) record(next,r.kind,{type:'early',month:$('#month').value,balance:r.principalAfterPrepayment,
+      months:numeric(r.kind+'Left','期数',0),fee:numeric(r.kind+'Fee','费用')})
+    commit(next,'提前还款已记录')
+  })
+}
 function exportData() {
-  const payload = { version: 5, exportedAt: new Date().toISOString(), loanProfile, state, futurePlanEntries, historicalPrepayments, monthlyUpdates }
+  const payload = { ...book, exportedAt: new Date().toISOString() }
   const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' })
   const url = URL.createObjectURL(blob)
   const link = document.createElement('a')
   link.href = url
-  link.download = '我的公积金还款规划-备份.json'
+  link.download = '个人还款规划-备份.json'
   document.body.appendChild(link)
   link.click()
   link.remove()
   URL.revokeObjectURL(url)
-  const hint = $('#dataHint')
-  hint.hidden = false
-  hint.textContent = '备份文件已导出。'
+  toast('备份已导出，请妥善保管。')
 }
-
-function addMonthsToDate(date, months) {
-  const result = new Date(date)
-  result.setDate(1)
-  result.setMonth(result.getMonth() + Math.max(0, Number(months) || 0))
-  return result
-}
-
-function formatMonth(date) { return `${date.getFullYear()}年${date.getMonth() + 1}月` }
-
-function saveHistoricalPrepayments() {
-  localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(historicalPrepayments))
-}
-
-function loadHistoricalPrepayments() {
-  try {
-    const value = JSON.parse(localStorage.getItem(HISTORY_STORAGE_KEY))
-    return Array.isArray(value)
-      ? value
-          .filter((entry) =>
-            /^\d{4}-\d{2}$/.test(entry.month) &&
-            ['actualPayment','principal','interest','normalPayment'].every((key) => Number.isFinite(Number(entry[key])))
-          )
-          .map((entry) => ({
-            month: entry.month,
-            actualPayment: Number(entry.actualPayment),
-            principal: Number(entry.principal),
-            interest: Number(entry.interest),
-            normalPayment: Number(entry.normalPayment),
-          }))
-      : []
-  } catch {
-    return []
+function backup(text='') {
+  modal('备份与恢复',`
+    <p class="info">数据只保存在当前浏览器。更换设备、清理缓存前请先导出。备份含财务信息，请妥善保管。</p>
+    ${!demo?action('export','导出 JSON 备份','Download','outline full'):''}
+    <label class="money-field"><span>选择备份文件</span><input id="importDataFile" type="file" accept=".json,application/json"></label>
+    <label class="money-field"><span>或粘贴旧版恢复数据</span><textarea id="restore-text" placeholder="在这里粘贴备份内容"></textarea></label>
+    ${!demo?action('clear','清除本机账本','Trash2','link center danger'):''}
+    `, '检查备份',()=>{
+      try {pendingRestore = restorePayload(JSON.parse($('#restore-text').value))}
+      catch {throw Error('无法识别备份，请选择完整的还款规划器 JSON 文件。')}
+      const summary = overview(pendingRestore)
+      modal('确认恢复',`<p>备份中有 ${summary.items.length} 笔贷款、${history(pendingRestore).length} 条记录，剩余本金 ${yuan(summary.balance)}。</p>
+        <p class="info">确认后会替换本机当前账本。${demo?'':'建议先导出原账本。'}</p>`,'确认恢复账本',()=>commit(pendingRestore,'已恢复备份',true))
+    })
+  $('#restore-text').value = text
+  $('#importDataFile').onchange = async e=>{
+    try { const file=e.target.files[0]; if(file) $('#restore-text').value = await file.text() }
+    catch { formError('读取失败，请尝试粘贴备份内容。') }
   }
 }
-
-function previousMonthValue() {
-  const now = new Date()
-  now.setDate(1)
-  now.setMonth(now.getMonth() - 1)
-  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`
-}
-
-function saveFuturePlan() {  localStorage.setItem(FUTURE_PLAN_STORAGE_KEY, JSON.stringify(futurePlanEntries))
-}
-
-function loadFuturePlan() {
-  try {
-    const value = JSON.parse(localStorage.getItem(FUTURE_PLAN_STORAGE_KEY))
-    return Array.isArray(value) ? value : []
-  } catch {
-    return []
-  }
-}
-
-function currentMonthValue() {
-  const now = new Date()
-  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`
-}
-
-function nextMonthValue() {
-  const now = new Date()
-  now.setDate(1)
-  now.setMonth(now.getMonth() + 1)
-  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`
-}
-
-function loadLoanProfile() { try { const value = JSON.parse(localStorage.getItem(PROFILE_STORAGE_KEY)); return value && typeof value === 'object' ? value : {} } catch { return {} } }
-function saveLoanProfile() { localStorage.setItem(PROFILE_STORAGE_KEY, JSON.stringify(loanProfile)) }
-function profileReady() { return Number(loanProfile.originalPrincipal) > 0 && Number(loanProfile.annualRate) > 0 && Number(loanProfile.officialRemainingMonths) > 0 }
-function renderProfile() {
-  document.querySelectorAll('[data-profile-key]').forEach((input) => { if (document.activeElement !== input) input.value = loanProfile[input.dataset.profileKey] ?? '' })
-  $('#annualRateDisplay').textContent = profileReady() ? loanProfile.annualRate+'%' : '未设置'
-  $('#officialRemainingMonths').textContent = profileReady() ? loanProfile.officialRemainingMonths+' 期' : '未设置'
-  $('#loanDateDisplay').textContent = loanProfile.loanDate || '未设置'
-  $('#repaymentMethodDisplay').textContent = loanProfile.repaymentMethod || '未设置'
-  $('#originalPrincipalDisplay').textContent = Number(loanProfile.originalPrincipal) > 0 ? money(Number(loanProfile.originalPrincipal)) : '未设置'
-  $('#originalTermDisplay').textContent = Number(loanProfile.originalTermMonths) > 0 ? loanProfile.originalTermMonths+' 期' : '未设置'
-  const hint=$('#profileHint'); hint.hidden=profileReady(); if(!profileReady()) hint.textContent='请填写原贷款金额、当前年利率和官方剩余期数后开始测算。'
-}
-function setCalculationUnavailable() { simulationElements.plannedMonths.textContent='待设置'; simulationElements.monthsSaved.textContent='—'; simulationElements.interestSaved.textContent='—'; simulationElements.principalBefore.textContent='—'; simulationElements.appliedAmount.textContent='—'; simulationElements.principalAfter.textContent='—'; $('#baselineRemainingInterest').textContent='—'; $('#interestReducedAmount').textContent='—'; $('#remainingFutureInterest').textContent='—' }
-function loadMonthlyUpdates() {
-  try {
-    const value = JSON.parse(localStorage.getItem(MONTHLY_UPDATE_STORAGE_KEY))
-    return Array.isArray(value)
-      ? value.filter((entry) => /^\d{4}-\d{2}$/.test(entry.month) && Number.isFinite(Number(entry.balance)) && Number.isFinite(Number(entry.interest)))
-          .map((entry) => ({ month: entry.month, balance: Number(entry.balance), interest: Number(entry.interest) }))
-      : []
-  } catch {
-    return []
-  }
-}
-function saveMonthlyUpdates() { localStorage.setItem(MONTHLY_UPDATE_STORAGE_KEY, JSON.stringify(monthlyUpdates)) }
-function renderMonthlyUpdateStatus() {
-  const count = $('#monthlyUpdateCount')
-  if (count) count.textContent = `${monthlyUpdates.length} 次`
-}
-
-function loadStoredState() {
-  try {
-    const value = JSON.parse(localStorage.getItem(STORAGE_KEY))
-    return value && typeof value === 'object' ? value : {}
-  } catch {
-    return {}
-  }
-}
-
-document.addEventListener('input', (event) => {
-  const profileKey=event.target.dataset.profileKey
-  if(profileKey){ loanProfile[profileKey]=event.target.type==='number'?Math.max(0,Number(event.target.value)||0):event.target.value; saveLoanProfile(); render(); return }
-  const key = event.target.dataset.key
-  if (!key) return
-  state[key] = Math.max(0, Number(event.target.value) || 0)
-  if (key === 'totalMonthlyPayment') totalPaymentWasEdited = true
-  if (key === 'savings' && !totalPaymentWasEdited) {
-    state.totalMonthlyPayment = suggestedPrepayment(state.savings, 50_000)
-  }
-  render()
+document.addEventListener('input', e=>{
+  if(e.target.id==='amount'){ amount=e.target.value.trim();simulate() }
 })
-
-document.addEventListener('change', (event) => {
-  const profileKey = event.target.dataset?.profileKey
-  if (profileKey) {
-    loanProfile[profileKey] = event.target.type === 'number'
-      ? Math.max(0, Number(event.target.value) || 0)
-      : event.target.value
-    saveLoanProfile()
-    render()
-    return
-  }
-  if (event.target.id !== 'importDataFile') return
-  const file = event.target.files?.[0]
-  if (!file) return
-  const reader = new FileReader()
-  reader.onload = () => {
-    const hint = $('#dataHint')
-    try {
-      const payload = JSON.parse(String(reader.result))
-      if (!payload || ![1,2,3,4,5].includes(payload.version) || typeof payload.state !== 'object' || !Array.isArray(payload.futurePlanEntries)) throw new Error('备份文件格式不正确。')
-      const importedState = { ...DEFAULTS, ...payload.state }
-      if(payload.version>=2 && payload.loanProfile && typeof payload.loanProfile==='object') Object.assign(loanProfile,{...PROFILE_DEFAULTS,...payload.loanProfile})
-      if(payload.version>=4 && Array.isArray(payload.historicalPrepayments)) historicalPrepayments = payload.historicalPrepayments.filter((entry) => /^\\d{4}-\\d{2}$/.test(entry.month) && ['actualPayment','principal','interest','normalPayment'].every((key) => Number.isFinite(Number(entry[key])))).map((entry) => ({ month: entry.month, actualPayment: Number(entry.actualPayment), principal: Number(entry.principal), interest: Number(entry.interest), normalPayment: Number(entry.normalPayment) }))
-      if(payload.version>=5 && Array.isArray(payload.monthlyUpdates)) monthlyUpdates = payload.monthlyUpdates.filter((entry) => /^\\d{4}-\\d{2}$/.test(entry.month) && Number.isFinite(Number(entry.balance)) && Number.isFinite(Number(entry.interest))).map((entry) => ({ month: entry.month, balance: Number(entry.balance), interest: Number(entry.interest) }))
-      for (const key of ['currentBalance', 'minimumPayment', 'savings', 'totalMonthlyPayment']) if (!Number.isFinite(Number(importedState[key])) || Number(importedState[key]) < 0) throw new Error('备份文件中的贷款数据无效。')
-      futurePlanEntries = payload.futurePlanEntries.filter((entry) => /^\d{4}-\d{2}$/.test(entry.month) && Number.isFinite(Number(entry.totalPayment))).map((entry) => ({ month: entry.month, totalPayment: Number(entry.totalPayment) }))
-      Object.assign(state, importedState)
-      totalPaymentWasEdited = true
-      saveFuturePlan()
-      saveHistoricalPrepayments()
-      saveMonthlyUpdates()
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state))
-      hint.hidden = false
-      hint.textContent = '数据已恢复。'
-      render()
-    } catch (error) { hint.hidden = false; hint.textContent = error.message || '导入失败。' }
-    finally { event.target.value = '' }
-  }
-  reader.readAsText(file)
-})
-
-document.addEventListener('click', (event) => {
-  if (event.target.id === 'saveMonthlyUpdate') {
-    const month = $('#monthlyUpdateMonth').value
-    const balance = Number($('#monthlyUpdateBalance').value)
-    const interest = Number($('#monthlyUpdateInterest').value)
-    const hint = $('#monthlyUpdateHint')
-    if (!/^\d{4}-\d{2}$/.test(month)) {
-      hint.hidden = false
-      hint.textContent = '请选择更新月份。'
-      return
-    }
-    if (!Number.isFinite(balance) || balance < 0 || !Number.isFinite(interest) || interest < 0) {
-      hint.hidden = false
-      hint.textContent = '请填写官网最新贷款余额和本月实际利息。'
-      return
-    }
-
-    const existing = monthlyUpdates.find((entry) => entry.month === month)
-    if (existing) {
-      loanProfile.paidInterest = Math.max(0, Number(loanProfile.paidInterest || 0) - Number(existing.interest || 0) + interest)
-      existing.balance = balance
-      existing.interest = interest
-    } else {
-      monthlyUpdates.push({ month, balance, interest })
-      monthlyUpdates.sort((a, b) => a.month.localeCompare(b.month))
-      loanProfile.paidInterest = Math.max(0, Number(loanProfile.paidInterest || 0) + interest)
-    }
-    state.currentBalance = balance
-    saveMonthlyUpdates()
-    saveLoanProfile()
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state))
-    hint.hidden = false
-    hint.textContent = existing ? '已更新本月数据，累计利息已同步修正。' : '已保存，本金、累计利息和未来测算已更新。'
-    $('#monthlyUpdateBalance').value = ''
-    $('#monthlyUpdateInterest').value = ''
-    render()
-    return
-  }
-
-  if (event.target.id === 'addHistoricalPrepayment') {
-    const month = $('#historyMonth').value
-    const actualPayment = Number($('#historyActualPayment').value)
-    const principal = Number($('#historyPrincipal').value)
-    const interest = Number($('#historyInterest').value)
-    const normalPayment = Number($('#historyNormalPayment').value)
-    const hint = $('#historyHint')
-
-    if (!/^\d{4}-\d{2}$/.test(month)) {
-      hint.hidden = false
-      hint.textContent = '请选择有效的还款月份。'
-      return
-    }
-    const values = [actualPayment, principal, interest, normalPayment]
-    if (values.some((value) => !Number.isFinite(value) || value < 0) || actualPayment <= 0 || normalPayment <= 0) {
-      hint.hidden = false
-      hint.textContent = '请按官网记录填写总还款、本金、利息和当月正常还款额。'
-      return
-    }
-    if (Math.abs((principal + interest) - actualPayment) > 0.05) {
-      hint.hidden = false
-      hint.textContent = '本金 + 利息与实际总还款不一致，请核对官网数据。'
-      return
-    }
-
-    const existing = historicalPrepayments.find((entry) => entry.month === month)
-    const next = { month, actualPayment, principal, interest, normalPayment }
-    if (existing) Object.assign(existing, next)
-    else {
-      historicalPrepayments.push(next)
-      historicalPrepayments.sort((a, b) => a.month.localeCompare(b.month))
-    }
-    saveHistoricalPrepayments()
-    hint.hidden = false
-    hint.textContent = existing ? '已更新该月还款记录。' : '已加入还款记录。'
-    renderHistoricalPrepayments()
-    return
-  }
-
-  const historyMonth = event.target.dataset?.historyMonth
-  if (historyMonth) {
-    historicalPrepayments = historicalPrepayments.filter((entry) => entry.month !== historyMonth)
-    saveHistoricalPrepayments()
-    renderHistoricalPrepayments()
-    return
-  }
-
-  if (event.target.id === 'clearFuturePlan') {    futurePlanEntries = []
-    saveFuturePlan()
-    $('#futurePlanHint').hidden = false
-    $('#futurePlanHint').textContent = '未来计划已清空。'
-    renderFuturePlan()
-    renderHistoricalPrepayments()
-    return
-  }
-  if (event.target.id === 'exportData') { exportData(); return }
-  if (event.target.id === 'importData') { $('#importDataFile').click(); return }
-  if (event.target.id === 'addFuturePlan') {
-    const month = $('#futurePlanMonth').value
-    const totalPayment = Number($('#futurePlanTotal').value)
-    const hint = $('#futurePlanHint')
-    const currentMonth = currentMonthValue()
-
-    if (!/^\d{4}-\d{2}$/.test(month) || month <= currentMonth) {
-      hint.hidden = false
-      hint.textContent = '请选择下个月或更晚的月份。'
-      return
-    }
-    if (!Number.isFinite(totalPayment) || totalPayment < state.minimumPayment) {
-      hint.hidden = false
-      hint.textContent = '该月计划总还款额不能低于当前最低还款额。'
-      return
-    }
-
-    const existing = futurePlanEntries.find((entry) => entry.month === month)
-    if (existing) {
-      existing.totalPayment = totalPayment
-    } else {
-      futurePlanEntries.push({ month, totalPayment })
-    }
-    futurePlanEntries.sort((a, b) => a.month.localeCompare(b.month))
-    saveFuturePlan()
-    hint.hidden = false
-    hint.textContent = existing ? '已更新该月计划。' : '已加入未来还款计划。'
-    renderFuturePlan()
-    return
-  }
-
-  const futureMonth = event.target.dataset?.futureMonth
-  if (futureMonth) {
-    futurePlanEntries = futurePlanEntries.filter((entry) => entry.month !== futureMonth)
-    saveFuturePlan()
-    renderFuturePlan()
+document.addEventListener('click', e=>{
+  const button=e.target.closest('button[data-action]')
+  if (!button) return
+  const {action:id,value,kind}=button.dataset
+  switch(id) {
+    case 'close':dialog.close();break
+    case 'hide':hidden=!hidden;render();break
+    case 'settings':settings(kind);break
+    case 'kind':selectKind(value);break
+    case 'backup':backup();break
+    case 'export':exportData();break
+    case 'clear':modal('清除本机账本','<p>将永久删除此浏览器中的还款账本，包括旧版存档和未来计划。请先导出备份，清除后无法撤销。</p>','确认清除',()=>{
+      clearBook(localStorage)
+      location.replace(location.pathname + location.search + '#home')
+      location.reload()
+    });break
+    case 'record':monthly();break
+    case 'monthlyKind':monthly(value);break
+    case 'filter':filter=value;pageSize=12;render();break
+    case 'more':pageSize+=24;render();break
+    case 'detail':detail(Number(button.dataset.id));break
+    case 'amount':amount=$('#amount').value=value;simulate();break
+    case 'priority':priority=value;render();break
+    case 'mode':reducePayment=value==='lower';render();break
+    case 'apply':apply();break
+    case 'records':case 'prepay':dialog.close();location.hash=id;break
+    case 'undo':modal('撤销记录','<p>将撤销这笔贷款的最近一条记录，恢复本金、期数和已付利息。</p>','确认撤销',()=>{
+      const next=clone(book);undo(next.loans[kind]);commit(next,'已撤销还款')
+    });break
   }
 })
-render()
+dialog.addEventListener('click', e=>{if(e.target===dialog) dialog.close()})
+window.addEventListener('hashchange',navigate)
+amount = String(Math.min(100000,overview(book).balance))
+navigate()
+if(location.hash.startsWith('#restore=')) {
+  const hash = location.hash
+  window.history.replaceState(null,'',location.pathname+location.search)
+  try { backup(readRestoreLink(hash)) } catch { backup();formError('无法识别恢复链接，请粘贴完整的备份数据。') }
+}

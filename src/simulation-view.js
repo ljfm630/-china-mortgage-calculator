@@ -1,17 +1,16 @@
-/** 将测算结果写入页面。独立函数便于验证真实 DOM 赋值，而不只检查静态文案。 */
-export function renderSimulationResult(elements, result, formatMoney) {
-  elements.principalBefore.textContent = formatMoney(result.principalBeforePrepayment)
-  elements.appliedAmount.textContent = formatMoney(result.appliedPrepayment)
-  elements.principalAfter.textContent = formatMoney(result.principalAfterPrepayment)
-  elements.plannedMonths.textContent = Number.isFinite(result.estimatedMonthsAfter)
-    ? `${result.estimatedMonthsAfter} 期（规划测算）`
-    : '待完善'
-  elements.interestSaved.textContent = result.estimatedInterestSaved === null
-    ? '待完善'
-    : formatMoney(result.estimatedInterestSaved)
-  const monthsSaved = result.estimatedMonthsSaved === null
-    ? '待完善'
-    : `${result.estimatedMonthsSaved} 个月`
-  elements.monthsSaved.textContent = monthsSaved
-  elements.monthsSavedText.textContent = monthsSaved
+import { types } from './local-restore.js'
+
+export function renderSimulationResult(result, formatMoney) {
+  const { estimatedMonthsBefore, estimatedMonthsAfter, estimatedInterestSaved } = result
+  document.getElementById('interestSaved').textContent = formatMoney(estimatedInterestSaved)
+  const rows = [
+    ['剩余本金',formatMoney(result.principalBeforePrepayment),formatMoney(result.principalAfterPrepayment)],
+    ['剩余利息',formatMoney(result.estimatedInterestBefore),formatMoney(result.estimatedInterestAfter)],
+    ['下期月供',formatMoney(result.parts.reduce((s,p)=>s+p.firstPaymentBefore.payment,0)),formatMoney(result.paymentAfter)],
+    ['预计期限',estimatedMonthsBefore+' 期',estimatedMonthsAfter+' 期'],
+  ]
+  document.getElementById('comparisons').innerHTML = [['项目','还款前','还款后'],...rows].map(row =>
+    '<div class="compare">' + row.map(item => '<span>'+item+'</span>').join('') + '</div>').join('')
+  document.getElementById('parts').innerHTML = result.parts.filter(p=>p.appliedPrepayment).map(p=>
+    '<p class="info">'+types[p.kind]+'偿还 '+formatMoney(p.appliedPrepayment)+' 元，预计缩短 '+p.estimatedMonthsSaved+' 期。</p>').join('')
 }

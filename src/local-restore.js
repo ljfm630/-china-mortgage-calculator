@@ -1,4 +1,4 @@
-// Local-only backup restore helper. No personal mortgage data is stored in source code.
+// 原版的五个键只读。首次编辑时才把完整账本写到新键，一次写入，避免部分恢复。
 const STORAGE_KEYS = {
   state: 'gjj-prepayment-planner-v3',
   loanProfile: 'gjj-loan-profile-v1',
@@ -6,39 +6,94 @@ const STORAGE_KEYS = {
   historicalPrepayments: 'gjj-historical-prepayment-v2',
   monthlyUpdates: 'gjj-monthly-update-v1',
 }
-function restorePayload(payload) {
-  if (!payload || typeof payload !== 'object') throw new Error('备份格式无效')
-  let restored = 0
-  for (const [field, key] of Object.entries(STORAGE_KEYS)) {
-    if (payload[field] !== undefined && payload[field] !== null) {
-      localStorage.setItem(key, JSON.stringify(payload[field])); restored++
+export const BOOK_KEY = 'gjj-repayment-book-v6'
+export const types = { fund: '公积金贷款', bank: '商业贷款' }
+export const methods = ['等额本息', '等额本金', '自由还款']
+const object = value => value !== null && typeof value === 'object' && !Array.isArray(value)
+const monthOK = m => typeof m === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(m)
+function valid(ok) {
+  if (!ok) throw new Error('账本格式或数据有误，请核对备份内容。')
+}
+function number(n, limit = 9999999999.99) {
+  valid(['number','string'].includes(typeof n) && String(n).trim() !== '' && Number.isFinite(+n) && +n >= 0 && +n <= limit)
+  return +n
+}
+function readRows(rows, fields) {
+  valid(Array.isArray(rows))
+  return rows.map(row => {
+    valid(object(row) && monthOK(row.month))
+    const entry = { month: row.month }
+    for (const key of fields) entry[key] = number(row[key])
+    return entry
+  })
+}
+function readLoan(item, legacy) {
+  valid(object(item) && object(item.state) && (legacy || object(item.loanProfile)))
+  const state = { ...item.state }
+  const loanProfile = { ...item.loanProfile }
+  for (const key of ['currentBalance','minimumPayment']) state[key] = number(state[key] ?? (legacy ? 0 : undefined))
+  for (const key of ['originalPrincipal','annualRate','officialRemainingMonths','paidInterest']) {
+    loanProfile[key] = number(loanProfile[key] ?? (legacy ? 0 : undefined), key === 'annualRate' ? 100 : undefined)
+  }
+  valid(Number.isInteger(loanProfile.officialRemainingMonths) && loanProfile.officialRemainingMonths <= 1200)
+  if (!legacy) valid(loanProfile.originalPrincipal >= state.currentBalance)
+  else if (!loanProfile.originalPrincipal) loanProfile.originalPrincipal = state.currentBalance
+  if (!methods.includes(loanProfile.repaymentMethod)) loanProfile.repaymentMethod = '自由还款'
+  const records = (item.records ?? [])
+  valid(Array.isArray(records))
+  const entries = records.map(r => {
+    valid(object(r) && monthOK(r.month) && ['monthly','early'].includes(r.type))
+    const result = { month: r.month, type: r.type }
+    for (const k of ['principal','interest','balance','previousMonths','fee']) result[k] = number(r[k])
+    valid(Number.isInteger(result.previousMonths) && result.previousMonths <= 1200)
+    return result
+  })
+  return { state, loanProfile, records: entries, undoFrom: number(item.undoFrom ?? 0) }
+}
+export function restorePayload(payload) {
+  valid(object(payload))
+  const legacy = payload.version !== 6
+  const loans = {}
+  if (legacy) {
+    valid(payload.version == null || [1,2,3,4,5].includes(payload.version))
+    valid((object(payload.state) && payload.state.currentBalance != null) || (object(payload.loanProfile) && payload.loanProfile.originalPrincipal != null))
+    loans.fund = readLoan({ state: payload.state ?? {}, loanProfile: payload.loanProfile }, true)
+  } else {
+    valid(object(payload.loans))
+    for (const kind of Object.keys(payload.loans)) {
+      valid(Object.hasOwn(types, kind))
+      loans[kind] = readLoan(payload.loans[kind], false)
     }
   }
-  if (!restored) throw new Error('没有可恢复的数据')
+  valid(Object.keys(loans).length)
+  return {
+    version: 6, loans,
+    // 不再显示未来计划，仍随备份保留。月度快照与历史提前还款已反映在当前余额中。
+    futurePlanEntries: readRows(payload.futurePlanEntries ?? [], ['totalPayment']),
+    historicalPrepayments: readRows(payload.historicalPrepayments ?? [], ['actualPayment','principal','interest','normalPayment']),
+    monthlyUpdates: readRows(payload.monthlyUpdates ?? [], ['balance','interest']),
+  }
 }
-const hash = window.location.hash
-if (hash.startsWith('#restore=')) {
-  try {
-    let encoded = hash.slice(9).replace(/-/g, '+').replace(/_/g, '/')
-    while (encoded.length % 4) encoded += '='
-    restorePayload(JSON.parse(new TextDecoder('utf-8').decode(Uint8Array.from(atob(encoded), c => c.charCodeAt(0)))))
-    history.replaceState(null, '', window.location.pathname + window.location.search); window.location.reload()
-  } catch (e) { console.error(e) }
+export function loadBook(storage) {
+  const current = storage.getItem(BOOK_KEY)
+  if (current !== null) return restorePayload(JSON.parse(current))
+  const payload = {}
+  for (const [field, key] of Object.entries(STORAGE_KEYS)) {
+    const raw = storage.getItem(key)
+    if (raw !== null) payload[field] = JSON.parse(raw)
+  }
+  return Object.keys(payload).length ? restorePayload(payload) : null
 }
-document.addEventListener('DOMContentLoaded', () => {
-  const wrap = document.createElement('section')
-  wrap.style.cssText='max-width:760px;margin:20px auto 48px;padding:0 20px;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;box-sizing:border-box'
-  wrap.innerHTML=`<div style="background:#fff;border:1px solid #dfe7df;border-radius:28px;padding:24px">
-    <div style="font-size:14px;color:#7b817d;margin-bottom:8px">手机本地恢复</div><div style="font-size:26px;font-weight:750;margin-bottom:8px">恢复备份数据</div>
-    <p style="font-size:15px;line-height:1.65;color:#6e6e73">iCloud 没空间也没关系。可以直接把恢复数据粘贴到下面，不需要上传文件。</p>
-    <textarea id="restore-text" placeholder="长按这里 → 粘贴恢复数据" style="width:100%;height:110px;box-sizing:border-box;border:1px solid #d2d2d7;border-radius:14px;padding:12px;font-size:16px;margin:8px 0 12px"></textarea>
-    <button id="restore-text-button" style="width:100%;border:0;border-radius:16px;padding:16px;background:#2f6845;color:#fff;font-size:17px;font-weight:700">恢复并刷新</button>
-    <div id="restore-status" style="margin-top:10px;font-size:14px;color:#6e6e73"></div>
-    <details style="margin-top:18px"><summary style="color:#6e6e73">也可以从备份文件恢复</summary><input id="restore-file" type="file" accept="application/json,.json" style="margin-top:14px;width:100%"></details>
-  </div>`
-  document.body.appendChild(wrap)
-  const status=document.getElementById('restore-status')
-  const finish=p=>{restorePayload(p);status.textContent='恢复成功，正在刷新…';setTimeout(()=>location.reload(),250)}
-  document.getElementById('restore-text-button').onclick=()=>{try{finish(JSON.parse(document.getElementById('restore-text').value.trim()))}catch(e){status.textContent='恢复失败：'+e.message}}
-  document.getElementById('restore-file').onchange=async e=>{try{const f=e.target.files[0];if(f)finish(JSON.parse(await f.text()))}catch(err){status.textContent='恢复失败：'+err.message}}
-})
+export function clearBook(storage) {
+  for (const key of Object.values(STORAGE_KEYS)) storage.removeItem(key)
+  storage.removeItem(BOOK_KEY)
+}
+export function saveBook(storage, book) {
+  const validated = restorePayload(book)
+  storage.setItem(BOOK_KEY, JSON.stringify(validated))
+  return validated
+}
+export function readRestoreLink(hash) {
+  const encoded = hash.slice('#restore='.length).replace(/-/g, '+').replace(/_/g, '/')
+  return new TextDecoder().decode(Uint8Array.from(atob(encoded), c => c.charCodeAt(0)))
+}

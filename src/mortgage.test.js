@@ -16,8 +16,11 @@ describe('还款规划核心', () => {
     })
     assert.equal(result.principalAfterPrepayment, 783_500)
     assert.equal(result.payable, true)
-    assert.equal(result.estimatedMonthsBefore, 240)
-    assert.ok(result.estimatedMonthsAfter < 240)
+    assert.equal(result.officialRemainingMonths, 240)
+    // 每月 3500 元不足以在 240 期内偿清这笔贷款。按相同的月供比较。
+    assert.equal(result.estimatedMonthsBefore, 316)
+    assert.equal(result.estimatedMonthsAfter, 307)
+    assert.equal(result.estimatedMonthsSaved, 9)
     assert.ok(result.estimatedInterestSaved > 0)
   })
   it('总还款额包含最低还款额', () => assert.equal(calculateExtraPrepayment(20_000, 3_500), 16_500))
